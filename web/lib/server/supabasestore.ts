@@ -6,7 +6,7 @@ const sb = (): any => (_sb ??= createClient(process.env.NEXT_PUBLIC_SUPABASE_URL
 const must = (r: { data: any; error: { message: string } | null }): any => { if (r.error) throw new Error(r.error.message); return r.data; };
 
 const toAccount = (r: any): Account => ({ id: r.id, phone: r.phone ?? "", email: r.email ?? null, createdAt: r.created_at });
-const toMember = (r: any): Member => ({ id: r.id, accountId: r.account_id, rel: r.rel, name: r.name, dob: r.dob, email: r.email, gender: r.gender, memberCode: r.member_code, emergency: r.emergency, waiver: r.waiver, createdAt: r.created_at });
+const toMember = (r: any): Member => ({ id: r.id, accountId: r.account_id, rel: r.rel, name: r.name, dob: r.dob, email: r.email, gender: r.gender, memberCode: r.member_code, emergency: r.emergency, waiver: r.waiver, activities: r.activities ?? null, createdAt: r.created_at });
 const toTrial = (r: any): Trial => ({ id: r.id, accountId: r.account_id, name: r.name, phone: r.phone, email: r.email, discipline: r.discipline, ageGroup: r.age_group, experience: r.experience, age: r.age ?? null, parentName: r.parent_name ?? null, slot: r.slot, status: r.status, createdAt: r.created_at });
 const toStaff = (r: any): Staff => ({ id: r.id, phone: r.phone, email: r.email ?? null, name: r.name, role: r.role, coachKey: r.coach_key });
 
@@ -23,11 +23,11 @@ export const supabaseStore: Store = {
     return rows.map((r) => ({ ...toMember(r), phone: r.accounts?.phone ?? "" }));
   },
   async addMember(m) {
-    return toMember(must(await sb().from("members").insert({ account_id: m.accountId, rel: m.rel, name: m.name, dob: m.dob || null, email: m.email || null, gender: m.gender || null, emergency: m.emergency ?? null, waiver: m.waiver ?? null }).select().single()));
+    return toMember(must(await sb().from("members").insert({ account_id: m.accountId, rel: m.rel, name: m.name, dob: m.dob || null, email: m.email || null, gender: m.gender || null, emergency: m.emergency ?? null, waiver: m.waiver ?? null, ...(m.activities?.length ? { activities: m.activities } : {}) }).select().single()));
   },
   async updateMember(accountId, id, p) {
     const patch: any = {};
-    for (const k of ["rel", "name", "dob", "email", "gender", "emergency", "waiver"] as const) if (k in p) patch[k] = (p as any)[k] === "" ? null : (p as any)[k];
+    for (const k of ["rel", "name", "dob", "email", "gender", "emergency", "waiver", "activities"] as const) if (k in p) patch[k] = (p as any)[k] === "" ? null : (p as any)[k];
     const r = await sb().from("members").update(patch).eq("id", id).eq("account_id", accountId).select().maybeSingle();
     return r.data ? toMember(must(r)) : null;
   },

@@ -312,3 +312,6 @@ alter table door_devices enable row level security;
 -- Door punches will be recorded as attendance with source 'door'.
 alter table attendance drop constraint if exists attendance_source_check;
 alter table attendance add constraint attendance_source_check check (source in ('coach','desk','door'));
+
+-- What each member trains (discipline slugs), set by staff e.g. when adding someone at the door.
+alter table members add column if not exists activities text[];
