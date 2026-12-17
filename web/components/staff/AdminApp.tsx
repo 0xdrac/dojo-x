@@ -790,6 +790,8 @@ function Door() {
   const active = jobs.find((j) => j.status === "pending" || j.status === "working");
   const [q, setQ] = useState(""), [hits, setHits] = useState<any[]>([]), [pick, setPick] = useState<any>(null), [label, setLabel] = useState("Right index");
   const [busy, setBusy] = useState(false), [mine, setMine] = useState<string | null>(null);
+  // Someone who isn't on the website yet: add them as a member, then enroll their finger straight away.
+  const [nw, setNw] = useState<{ name: string; phone: string; email: string; acts: string[] } | null>(null);
   // Test a finger: while on, the page refreshes fast and shows every scan made since the test started.
   const [testFrom, setTestFrom] = useState<string | null>(null);
   const testing = !!testFrom && Date.now() - +new Date(testFrom) < TEST_MS;
@@ -810,6 +812,16 @@ function Door() {
     setBusy(false);
     if (!r.ok) return toast(r.error!);
     setMine((r as any).job.id); setPick(null); setQ(""); reload();
+  };
+  const addNew = async () => {
+    if (!nw) return;
+    setBusy(true);
+    const r = await http("POST", "/api/staff/door", { newMember: { name: nw.name, phone: nw.phone, email: nw.email, activities: nw.acts }, label });
+    setBusy(false);
+    if (!r.ok) return toast(r.error!);
+    const m = (r as any).member;
+    toast(`${m.name} added as ${m.memberCode}`);
+    setMine((r as any).job.id); setNw(null); setQ(""); reload();
   };
   const cancel = async (j: any) => { const r = await http("DELETE", "/api/staff/door?job=" + j.id); if (!r.ok) return toast(r.error!); toast("Enrollment cancelled"); reload(); };
   const remove = async (p: any) => {
@@ -844,7 +856,19 @@ function Door() {
           ) : <>
             {my && my.status === "done" && <p className="st-s" style={{ color: OK_TONE, marginTop: 0 }}>✓ SAVED: {my.name.toUpperCase()}{my.label ? ` · ${my.label.toUpperCase()}` : ""} · SLOT {my.slot}</p>}
             {my && my.status === "failed" && <p className="st-err" role="alert" style={{ marginTop: 0 }}>{my.name}: {my.error}</p>}
-            {!pick ? <>
+            {nw ? <>
+              <div className="st-lb" style={{ marginBottom: 10 }}>NEW PERSON</div>
+              <Field label="FULL NAME"><input className="st-in" value={nw.name} onChange={(e) => setNw({ ...nw, name: e.target.value })} autoComplete="off" placeholder="e.g. Priya Sharma" /></Field>
+              <Field label="MOBILE NUMBER"><input className="st-in" type="tel" inputMode="numeric" autoComplete="off" value={nw.phone} onChange={(e) => setNw({ ...nw, phone: e.target.value })} placeholder="10-digit mobile" /></Field>
+              <Field label="EMAIL"><input className="st-in" type="email" inputMode="email" autoCapitalize="none" autoComplete="off" value={nw.email} onChange={(e) => setNw({ ...nw, email: e.target.value })} placeholder="name@gmail.com" /></Field>
+              <Field label="ACTIVITY (PICK ANY NUMBER)"><Multi value={nw.acts} options={D.order.map((k: string) => [k, D.disciplines[k].name] as [string, string])} onChange={(v) => setNw({ ...nw, acts: v })} /></Field>
+              <Field label="WHICH FINGER"><Chips value={label} options={fingers.map((f) => [f, f] as [string, string])} onChange={setLabel} /></Field>
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 6 }}>
+                <button className="st-btn p" disabled={busy || nw.name.trim().length < 2 || nw.phone.replace(/\D/g, "").length < 10 || !nw.email.includes("@") || !nw.acts.length} onClick={addNew}>{busy ? "Adding" : "Add & start enrollment"}</button>
+                <button className="st-btn" onClick={() => setNw(null)}>Back</button>
+              </div>
+              <div className="st-s" style={{ marginTop: 10 }}>THEY BECOME A MEMBER ON THE SITE WITH A DX CODE. WHEN THEY SIGN IN WITH GOOGLE USING THIS EMAIL, THE ACCOUNT IS ALREADY THEIRS.</div>
+            </> : !pick ? <>
               <input className="st-in" placeholder="Search member name, phone or member ID" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search members to enroll" />
               {hits.map((m) => (
                 <button className="st-row" key={m.id} onClick={() => setPick(m)} style={{ padding: "10px 0" }}>
@@ -853,7 +877,11 @@ function Door() {
                   <span className="st-pill">{enrolledFor(m.id).length ? `${enrolledFor(m.id).length} ENROLLED` : "NO FINGERPRINT"}</span>
                 </button>
               ))}
-              {q.trim() && !hits.length && <div className="st-s" style={{ marginTop: 10 }}>No members match. They need to be signed up on the site first.</div>}
+              {q.trim() && !hits.length && <div className="st-s" style={{ marginTop: 10 }}>NO MEMBERS MATCH &ldquo;{q.trim().toUpperCase()}&rdquo;.</div>}
+              <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", marginTop: 14 }}>
+                <span className="st-s">NOT ON THE WEBSITE YET?</span>
+                <button className="st-btn sm" onClick={() => setNw({ name: hits.length || /\d/.test(q) ? "" : q.trim(), phone: !hits.length && /^\+?[\d\s]{10,14}$/.test(q.trim()) ? q.trim() : "", email: "", acts: [] })}>+ Add a new person</button>
+              </div>
             </> : <>
               <div className="st-row" style={{ padding: "0 0 12px" }}>
                 <span className="st-av">{initials(pick.name)}</span>
@@ -886,7 +914,7 @@ function Door() {
           {!prints.length ? <div className="st-empty">No fingerprints yet. Enroll the first member above.</div> : prints.map((p) => (
             <div className="st-row" key={p.id}>
               <span className="st-av">{initials(p.name)}</span>
-              <div style={{ flex: 1, minWidth: 0 }}><div className="st-t">{p.name}</div><div className="st-s">{p.memberCode} · {(p.label ?? "Finger").toUpperCase()} · SLOT {p.slot} · ADDED {fmtDay(p.createdAt.slice(0, 10)).toUpperCase()}</div></div>
+              <div style={{ flex: 1, minWidth: 0 }}><div className="st-t">{p.name}</div><div className="st-s">{p.memberCode}{p.activities?.length ? " · " + p.activities.map((k: string) => D.disciplines[k]?.name ?? k).join(" + ").toUpperCase() : ""} · {(p.label ?? "Finger").toUpperCase()} · SLOT {p.slot} · ADDED {fmtDay(p.createdAt.slice(0, 10)).toUpperCase()}</div></div>
               {p.removing ? <span className="st-pill">REMOVING…</span> : <button className="st-btn sm d" onClick={() => remove(p)}>Remove</button>}
             </div>
           ))}

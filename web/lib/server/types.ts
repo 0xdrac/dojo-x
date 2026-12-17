@@ -3,6 +3,8 @@ export type Waiver = { signed: string; by: string; type: "Drawn" | "Typed" };
 export type Member = {
   id: string; accountId: string; rel: string; name: string; dob?: string | null; email?: string | null; gender?: string | null;
   memberCode: string; emergency?: Emergency | null; waiver?: Waiver | null; createdAt: string;
+  /** What they train (discipline slugs: mma, boxing, kickboxing, muaythai, karate, gymnastics, yoga). Set by staff, e.g. when enrolling a fingerprint. */
+  activities?: string[] | null;
 };
 export type Account = { id: string; phone: string; email?: string | null; createdAt: string };
 export type Trial = {
