@@ -72,3 +72,13 @@ Members book from the portal (Classes tab) for the next 7 days. A booking is a c
 - Admin -> Schedule -> **Set up Mon-Fri batches** (owner) replaces all boxing / kickboxing / Muay Thai / MMA classes with the standard evening timetable, teens and adults together: 7-8 PM Amateur (Beginner) and 8-9 PM Intermediate & Pro. Mon Boxing, Tue Kickboxing & Muay Thai, Wed Jiu-Jitsu (MMA), Thu MMA Fundamentals, Fri Sparring (all four disciplines). Karate, gymnastics and yoga are untouched. Edit any class afterwards (coaches, times, capacity) in the same screen.
 - Age groups are Kids, Teens, Adults, or **Teens & Adults** (one class for both).
 - The free-trial page lists the next 7 real days, **Monday to Thursday only** (`TRIAL_WEEKDAYS` in `lib/classes.ts`; the API enforces it too). Advanced-level classes are not offered for trials. Trial bookings do not take a seat from the class yet.
+
+## Door fingerprints (ESP32 + AS608)
+
+Members' fingerprints are enrolled from **Admin -> Door** and stored on the sensor itself; the site keeps which member owns which sensor slot.
+
+- Tables: `fingerprints` (slot -> member), `door_jobs` (enroll / delete queue the device works through), `door_devices` (last check-in, sensor capacity). Re-run `supabase/schema.sql` once to add them.
+- Set `DOOR_DEVICE_KEY` (here and in Vercel). The ESP32 sends it in `x-device-key`; requests without it are refused.
+- Device API: `GET /api/door/job` (poll for work; also its heartbeat), `POST /api/door/job` (step updates and results), `POST /api/door/scan` (who owns the finger in a slot).
+- One enrollment at a time; up to 2 fingers per member. Removing a fingerprint or deleting a member queues the slot to be wiped on the sensor.
+- Firmware and wiring: `../firmware/README.md`. Phase 1 only enrolls and identifies; punch-in / punch-out attendance (`attendance.source = 'door'`) and the lock come later.

@@ -269,3 +269,46 @@ insert into staff (phone, name, role, coach_key, email)
 values ('9000000004', 'Aman', 'owner', null, 'rjaman871@gmail.com')
 on conflict (phone) do update
   set name = 'Aman', role = 'owner', coach_key = null, email = 'rjaman871@gmail.com';
+
+-- Door: fingerprint sensor (AS608) at the entrance, driven by an ESP32.
+-- Each enrolled finger lives in one numbered slot (template ID) on the sensor itself; this table says whose finger is in which slot.
+create table if not exists fingerprints (
+  id          uuid primary key default gen_random_uuid(),
+  member_id   uuid not null references members(id) on delete cascade,
+  slot        int  not null unique check (slot between 1 and 1499),
+  label       text,                                -- which finger, e.g. 'Right index'
+  created_at  timestamptz not null default now()
+);
+create index if not exists fingerprints_member_idx on fingerprints(member_id);
+
+-- Work for the door device. Staff queue an enroll or a delete in Admin -> Door; the ESP32 polls, does it, and reports back.
+-- Delete jobs keep member_id null so they survive the member being deleted.
+create table if not exists door_jobs (
+  id          uuid primary key default gen_random_uuid(),
+  kind        text not null check (kind in ('enroll','delete')),
+  member_id   uuid references members(id) on delete cascade,
+  slot        int  not null,
+  label       text,                                -- finger (enroll) or the member's name (delete)
+  status      text not null default 'pending' check (status in ('pending','working','done','failed','cancelled')),
+  step        text,                                -- live enroll step from the device: place / lift / again / saving
+  error       text,
+  created_by  uuid,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+create index if not exists door_jobs_status_idx on door_jobs(status, created_at);
+
+-- One row per door device: when it last checked in and what it reported (sensor capacity, stored templates, firmware).
+create table if not exists door_devices (
+  id         text primary key,                     -- e.g. 'front-door'
+  last_seen  timestamptz,
+  info       jsonb
+);
+
+alter table fingerprints enable row level security;
+alter table door_jobs    enable row level security;
+alter table door_devices enable row level security;
+
+-- Door punches will be recorded as attendance with source 'door'.
+alter table attendance drop constraint if exists attendance_source_check;
+alter table attendance add constraint attendance_source_check check (source in ('coach','desk','door'));
