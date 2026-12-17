@@ -40,6 +40,17 @@ export async function touchDevice(id: string, info: DeviceInfo) {
   await T.upsert("door_devices", { id }, { last_seen: new Date(now).toISOString(), info: { ...(prev?.info ?? {}), ...info } });
 }
 
+/** One finger placed on the sensor: matched a member, matched a slot nobody owns, no match, or couldn't be read. */
+export type Scan = { at: string; result: "match" | "unlinked" | "unknown" | "unclear"; slot: number | null; confidence: number | null; memberId: string | null; label: string | null };
+const MAX_SCANS = 10;
+
+/** Keep the device's latest scans (newest first) so Admin can show them live. */
+export async function recordScan(id: string, scan: Omit<Scan, "at">) {
+  const prev = await T.get("door_devices", { id });
+  const scans: Scan[] = [{ at: new Date().toISOString(), ...scan }, ...((prev?.info?.scans as Scan[]) ?? [])].slice(0, MAX_SCANS);
+  await T.upsert("door_devices", { id }, { last_seen: new Date().toISOString(), info: { ...(prev?.info ?? {}), scans } });
+}
+
 /** Read the sensor facts the device sends on its poll (?cap=300&count=12&fw=1.0). */
 export function infoFrom(url: URL): DeviceInfo {
   const n = (k: string) => { const v = Number(url.searchParams.get(k)); return Number.isFinite(v) && v >= 0 ? Math.floor(v) : undefined; };

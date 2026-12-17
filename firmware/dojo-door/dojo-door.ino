@@ -48,10 +48,10 @@ const bool  BUZZER_PASSIVE = false;
 #define FP_RX   16      // ESP32 receives on GPIO16  <- AS608 TX
 #define FP_TX   17      // ESP32 sends on GPIO17     -> AS608 RX
 #define BUZZER  22
-#define FW_VERSION "1.0"
+#define FW_VERSION "1.2"
 
 const uint32_t POLL_MS        = 4000;   // how often to ask the website for work
-const uint32_t FINGER_WAIT_MS = 20000;  // how long to wait for a finger during enrollment
+const uint32_t FINGER_WAIT_MS = 30000;  // how long to wait for a clear finger scan during enrollment
 const uint32_t LIFT_WAIT_MS   = 10000;
 
 HardwareSerial fpSerial(2);
@@ -133,11 +133,6 @@ void reportResult(const String& id, bool ok, const String& error = "", int dupSl
 }
 
 // ----------------------------------------------------------- sensor helpers
-bool waitFinger(uint32_t ms) {
-  uint32_t t = millis();
-  while (millis() - t < ms) { if (finger.getImage() == FINGERPRINT_OK) return true; delay(60); }
-  return false;
-}
 void waitLift(uint32_t ms) {
   uint32_t t = millis();
   while (millis() - t < ms && finger.getImage() != FINGERPRINT_NOFINGER) delay(60);
@@ -151,15 +146,40 @@ const char* readError(uint8_t p) {
   }
 }
 
+// Takes a clear scan of the finger into the sensor's buffer 1 or 2.
+// Waits for the finger to settle before taking the picture, and if the scan is unclear
+// it chirps once and asks for the finger again (lift + press) until the time runs out.
+bool captureInto(uint8_t buf, uint32_t ms, String& err) {
+  uint32_t t = millis();
+  uint8_t tries = 0, last = 0;
+  while (millis() - t < ms) {
+    uint8_t p = finger.getImage();
+    if (p == FINGERPRINT_NOFINGER) { delay(60); continue; }
+    if (p != FINGERPRINT_OK) { last = p; delay(100); continue; }
+    delay(250);                                          // finger just touched: let it press flat
+    if (finger.getImage() != FINGERPRINT_OK) continue;   // take the real picture now
+    p = finger.image2Tz(buf);
+    if (p == FINGERPRINT_OK) return true;
+    last = p; tries++;
+    Serial.printf("   not clear (code %u), lift and press again flat (try %u)\n", p, tries);
+    beeps(1, 40);
+    waitLift(4000);
+    delay(300);
+  }
+  if (tries) err = String(readError(last)) + " (" + tries + " unclear scans, code " + last + ")";
+  else if (last) err = "Sensor imaging error (code " + String(last) + ").";
+  else err = "No finger placed in time.";
+  return false;
+}
+
 // Enrolls a finger into `slot`. Returns "" on success, else the reason. dupSlot is set if the finger is already stored.
 String enroll(const String& id, uint16_t slot, int& dupSlot) {
   dupSlot = -1;
   Serial.printf(">> Place the finger on the sensor (slot %u)\n", slot);
   if (!reportStep(id, "place")) return "cancelled";
   beepPrompt();
-  if (!waitFinger(FINGER_WAIT_MS)) return "No finger placed in time.";
-  uint8_t p = finger.image2Tz(1);
-  if (p != FINGERPRINT_OK) return readError(p);
+  String err;
+  if (!captureInto(1, FINGER_WAIT_MS, err)) return err;
 
   // Same finger already saved (for this or another member)? Don't store it twice.
   if (finger.fingerSearch(1) == FINGERPRINT_OK) { dupSlot = finger.fingerID; return "duplicate"; }
@@ -173,11 +193,9 @@ String enroll(const String& id, uint16_t slot, int& dupSlot) {
   Serial.println(">> Place the SAME finger again");
   if (!reportStep(id, "again")) return "cancelled";
   beepPrompt();
-  if (!waitFinger(FINGER_WAIT_MS)) return "No finger for the second scan.";
-  p = finger.image2Tz(2);
-  if (p != FINGERPRINT_OK) return readError(p);
+  if (!captureInto(2, FINGER_WAIT_MS, err)) return err;
 
-  p = finger.createModel();
+  uint8_t p = finger.createModel();
   if (p == FINGERPRINT_ENROLLMISMATCH) return "The two scans didn't match. Use the same finger both times.";
   if (p != FINGERPRINT_OK) return "Couldn't combine the two scans.";
 
@@ -223,14 +241,23 @@ void checkJobs() {
 }
 
 // ----------------------------------------------------------- test scan (idle)
+// Tells the website about a scan the sensor couldn't match (shown live in Admin -> Door -> Test a finger).
+void reportNoMatch(bool unclear) {
+  JsonDocument req, res; req["slot"] = -1;
+  if (unclear) req["unclear"] = true;
+  api("POST", "/api/door/scan", &req, res);
+}
+
 void identify() {
-  if (finger.image2Tz(1) != FINGERPRINT_OK) { waitLift(3000); return; }
+  delay(250);                                           // let the finger press flat, then take the real picture
+  if (finger.getImage() != FINGERPRINT_OK) return;
+  if (finger.image2Tz(1) != FINGERPRINT_OK) { Serial.println("Scan: not clear, try again"); beeps(1, 40); reportNoMatch(true); waitLift(3000); return; }
   uint8_t p = finger.fingerSearch(1);   // searches the whole sensor (fingerFastSearch only covers the first 163 slots)
-  if (p == FINGERPRINT_NOTFOUND) { Serial.println("Scan: not recognised"); beepFail(); waitLift(3000); return; }
+  if (p == FINGERPRINT_NOTFOUND) { Serial.println("Scan: not recognised"); beepFail(); reportNoMatch(false); waitLift(3000); return; }
   if (p != FINGERPRINT_OK) { waitLift(3000); return; }
 
   uint16_t slot = finger.fingerID, conf = finger.confidence;
-  JsonDocument req, res; req["slot"] = slot;
+  JsonDocument req, res; req["slot"] = slot; req["confidence"] = conf;
   if (api("POST", "/api/door/scan", &req, res)) {
     if (res["known"] | false) {
       Serial.printf("Scan: %s (%s) · plan %s · slot %u · confidence %u\n", res["name"].as<const char*>(), res["memberCode"].as<const char*>(), res["plan"]["status"].as<const char*>(), slot, conf);

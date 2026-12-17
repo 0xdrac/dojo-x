@@ -18,7 +18,11 @@ export async function GET() {
   const byId = new Map(members.map((m) => [m.id, m]));
   const removing = new Set(jobs.filter((j) => j.kind === "delete" && OPEN(j)).map((j) => j.slot));
   return json({
-    devices: devices.map((d) => ({ id: d.id, lastSeen: d.last_seen, online: !!d.last_seen && Date.now() - +new Date(d.last_seen) < ONLINE_MS, capacity: d.info?.capacity ?? null, templates: d.info?.templates ?? null, fw: d.info?.fw ?? null })),
+    devices: devices.map((d) => ({
+      id: d.id, lastSeen: d.last_seen, online: !!d.last_seen && Date.now() - +new Date(d.last_seen) < ONLINE_MS, capacity: d.info?.capacity ?? null, templates: d.info?.templates ?? null, fw: d.info?.fw ?? null,
+      // Latest finger scans, newest first, with the member's name filled in (for Test a finger).
+      scans: ((d.info?.scans ?? []) as any[]).map((s) => ({ ...s, name: s.memberId ? byId.get(s.memberId)?.name ?? "Deleted member" : null, memberCode: s.memberId ? byId.get(s.memberId)?.memberCode ?? "" : null })),
+    })),
     fingerprints: prints.map((p) => ({ id: p.id, slot: p.slot, label: p.label, memberId: p.member_id, name: byId.get(p.member_id)?.name ?? "Unknown", memberCode: byId.get(p.member_id)?.memberCode ?? "", createdAt: p.created_at, removing: removing.has(p.slot) })),
     jobs: jobs.map((j) => ({ id: j.id, kind: j.kind, slot: j.slot, status: j.status, step: j.step, error: j.error, label: j.label, name: j.kind === "enroll" ? byId.get(j.member_id)?.name ?? "Unknown" : j.label ?? "", createdAt: j.created_at, updatedAt: j.updated_at })),
     fingers: FINGERS,

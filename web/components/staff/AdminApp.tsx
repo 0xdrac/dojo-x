@@ -757,6 +757,29 @@ function DeskPayment({ who, onClose, onSaved }: { who: any[]; onClose: () => voi
 const STEP_TEXT: Record<string, string> = { place: "Place the finger flat on the sensor", lift: "Lift the finger off", again: "Place the same finger again", saving: "Saving on the sensor…" };
 const ago = (iso?: string | null) => { if (!iso) return "never"; const s = Math.max(0, Math.round((Date.now() - +new Date(iso)) / 1000)); return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : fmtWhen(iso); };
 const OK_TONE = "oklch(0.78 0.14 150)", BAD_TONE = "oklch(0.78 0.16 40)";
+/** How long a finger test stays on before the page goes back to slow refreshing. */
+const TEST_MS = 5 * 60e3;
+
+/** One scan from the door sensor: whose finger it was, or why it wasn't recognised. */
+function ScanResult({ s, big }: { s: any; big?: boolean }) {
+  const ok = s.result === "match";
+  const title = ok ? s.name : s.result === "unclear" ? "Couldn't read that finger" : s.result === "unlinked" ? "Not linked to a member" : "Not recognised";
+  const detail = ok ? [s.memberCode, s.label, s.confidence != null ? `MATCH SCORE ${s.confidence}` : null].filter(Boolean).join(" · ")
+    : s.result === "unclear" ? "PRESS FLAT AND HOLD STILL, THEN TRY AGAIN"
+    : s.result === "unlinked" ? `ON THE SENSOR IN SLOT ${s.slot}, BUT NO MEMBER HAS IT HERE`
+    : "THIS FINGER ISN'T ENROLLED";
+  return big ? (
+    <div style={{ margin: "2px 0 8px" }}>
+      <div className="anton" style={{ fontSize: 28, lineHeight: 1.15, color: ok ? OK_TONE : BAD_TONE }}>{ok ? "✓ " : "✗ "}{title}</div>
+      <div className="st-s" style={{ marginTop: 6 }}>{detail.toUpperCase()} · {ago(s.at).toUpperCase()}</div>
+    </div>
+  ) : (
+    <div className="st-row" style={{ padding: "8px 0" }}>
+      <span style={{ width: 8, height: 8, borderRadius: 4, background: ok ? OK_TONE : BAD_TONE, flex: "none" }} />
+      <div style={{ flex: 1, minWidth: 0 }}><div className="st-t">{title}</div><div className="st-s">{detail.toUpperCase()} · {ago(s.at).toUpperCase()}</div></div>
+    </div>
+  );
+}
 
 function Door() {
   const { toast } = useShell();
@@ -767,10 +790,14 @@ function Door() {
   const active = jobs.find((j) => j.status === "pending" || j.status === "working");
   const [q, setQ] = useState(""), [hits, setHits] = useState<any[]>([]), [pick, setPick] = useState<any>(null), [label, setLabel] = useState("Right index");
   const [busy, setBusy] = useState(false), [mine, setMine] = useState<string | null>(null);
+  // Test a finger: while on, the page refreshes fast and shows every scan made since the test started.
+  const [testFrom, setTestFrom] = useState<string | null>(null);
+  const testing = !!testFrom && Date.now() - +new Date(testFrom) < TEST_MS;
+  const testScans = testFrom ? ((dev?.scans ?? []) as any[]).filter((x) => x.at >= testFrom) : [];
   const my = jobs.find((j) => j.id === mine);
 
   // Refresh fast while something is happening at the door, slowly otherwise (keeps the online dot honest).
-  useEffect(() => { const t = setInterval(reload, active ? 1500 : 15000); return () => clearInterval(t); }, [!!active]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const t = setInterval(reload, active || testing ? 1500 : 15000); return () => clearInterval(t); }, [!!active, testing]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!q.trim()) { setHits([]); return; }
     const t = setTimeout(async () => { const r = await http("GET", "/api/staff/members/search?q=" + encodeURIComponent(q)); setHits((r as any).members ?? []); }, 250);
@@ -838,6 +865,20 @@ function Door() {
               <div className="st-s" style={{ marginTop: 10 }}>THEN ASK {pick.name.split(" ")[0].toUpperCase()} TO SCAN AT THE DOOR SENSOR.</div>
             </>}
           </>}
+        </div>
+
+        <div className="st-sec">TEST A FINGER</div>
+        <div className="st-card" style={{ padding: 16, marginBottom: 18 }}>
+          {!testing ? <>
+            <div className="st-s" style={{ marginBottom: 12 }}>CHECK WHOSE FINGER IT IS. NOTHING IS RECORDED AND THE DOOR DOESN'T OPEN.</div>
+            <button className="st-btn p" disabled={!!active || !dev?.online} onClick={() => { setTestFrom(new Date(Date.now() - 2000).toISOString()); reload(); }}>{dev?.online ? "Start test" : "Sensor offline"}</button>
+            {active && <div className="st-s" style={{ marginTop: 10 }}>FINISH THE ENROLLMENT FIRST.</div>}
+          </> : <div role="status" aria-live="polite">
+            {testScans[0] ? <ScanResult s={testScans[0]} big /> : <div className="anton" style={{ fontSize: 28, lineHeight: 1.15, color: "var(--fg)", margin: "2px 0 12px" }}>Place a finger on the sensor…</div>}
+            <div className="st-s" style={{ margin: "4px 0 12px" }}>KEEP SCANNING DIFFERENT FINGERS. RESULTS APPEAR HERE IN A SECOND OR TWO.</div>
+            {testScans.slice(1).map((x) => <ScanResult key={x.at} s={x} />)}
+            <button className="st-btn sm" onClick={() => setTestFrom(null)} style={{ marginTop: 10 }}>Stop test</button>
+          </div>}
         </div>
 
         <div className="st-sec">{prints.length} ENROLLED FINGERPRINT{prints.length === 1 ? "" : "S"}</div>
