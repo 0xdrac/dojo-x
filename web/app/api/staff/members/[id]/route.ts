@@ -2,6 +2,7 @@ import { store } from "@/lib/server/store";
 import { T } from "@/lib/server/tables";
 import { isRes, staffGuard } from "@/lib/server/guard";
 import { planSummary } from "@/lib/server/billing";
+import { queueDelete } from "@/lib/server/door";
 import { body, digits, fail, json, str, validPhone } from "@/lib/server/util";
 
 const ADMIN = ["owner", "frontdesk"] as const;
@@ -53,7 +54,9 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const g = await staffGuard(["owner"]); if (isRes(g)) return g.res;
   const m = await find((await params).id); if (!m) return fail("Member not found", 404);
-  for (const t of ["bookings", "attendance", "memberships", "batch_prefs"]) await T.delete(t, { member_id: m.id });
+  // Their fingers come off the door sensor too (the device clears the slots on its next check-in).
+  for (const fp of await T.list("fingerprints", { eq: { member_id: m.id } })) await queueDelete(fp.slot, m.name, g.staff.id);
+  for (const t of ["bookings", "attendance", "memberships", "batch_prefs", "fingerprints", "door_jobs"]) await T.delete(t, { member_id: m.id });
   await store().deleteMember(m.accountId, m.id);
   return json({ ok: true });
 }

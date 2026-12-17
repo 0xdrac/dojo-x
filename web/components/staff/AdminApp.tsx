@@ -5,11 +5,12 @@ import { addDays, countSessions, endOf, nextDateOnOrAfter, occursOn, startOf, we
 import { describeRepeat, istWeekday, totalSessions } from "@/lib/recur";
 import { Chips, Multi, coachNames, coachesOf, discNames, discsOf, DAYS, DAYS_LONG, Field, Sheet, D, api, coachName, fmtDay, fmtWhen, hueColor, http, initials, nextDateFor, time12, toLocalInput, useLoad, wd, ymd } from "./ui";
 
-type View = "dash" | "members" | "checkin" | "payments" | "schedule" | "events" | "coupons" | "trials";
+type View = "dash" | "members" | "checkin" | "door" | "payments" | "schedule" | "events" | "coupons" | "trials";
 const NAV: [View, string, string][] = [
   ["dash", "Dashboard", "M4 4h7v9H4zM13 4h7v5h-7zM13 11h7v9h-7zM4 15h7v5H4z"],
   ["members", "Members", "M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21a7 7 0 0 1 14 0M17 3a4 4 0 0 1 0 8M22 21a7 7 0 0 0-4-6.3"],
   ["checkin", "Check-in", "M4 12l5 5L20 6"],
+  ["door", "Door", "M6.5 17.5c.5-1.5.5-3 .5-4.5a5 5 0 0 1 10 0c0 1.2-.1 2.6-.4 4M9.5 20.5c.9-2 1.2-4.6 1.2-7.5a1.3 1.3 0 0 1 2.6 0c0 3-.4 5.6-1.3 8M4.5 14v-1a7.5 7.5 0 0 1 12-6M19.3 10.5c.2.8.2 1.6.2 2.5"],
   ["payments", "Payments", "M3 7h18v12H3zM3 11h18M7 15h3"],
   ["schedule", "Schedule", "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4"],
   ["events", "Events", "M12 3l2.7 5.6 6.3.9-4.5 4.4 1 6.2L12 17.2 6.5 20.1l1-6.2L3 9.5l6.3-.9z"],
@@ -59,6 +60,7 @@ export default function AdminApp() {
         {view === "dash" && <Dashboard go={nav} />}
         {view === "members" && <Members />}
         {view === "checkin" && <Checkin />}
+        {view === "door" && <Door />}
         {view === "payments" && <Payments owner={owner} />}
         {view === "schedule" && <Schedule owner={owner} />}
         {view === "events" && <Events owner={owner} />}
@@ -748,6 +750,118 @@ function DeskPayment({ who, onClose, onSaved }: { who: any[]; onClose: () => voi
       {err && <p className="st-err" role="alert">{err}</p>}
       <button className="st-btn p" disabled={busy || !q || !people.length} onClick={save}>{busy ? "Saving" : `Record ${q ? rupees(Number(amount) || q.amount) : ""} received`}</button>
     </Sheet>
+  );
+}
+
+/* ---------------- Door: fingerprint sensor (ESP32 + AS608) ---------------- */
+const STEP_TEXT: Record<string, string> = { place: "Place the finger flat on the sensor", lift: "Lift the finger off", again: "Place the same finger again", saving: "Saving on the sensor…" };
+const ago = (iso?: string | null) => { if (!iso) return "never"; const s = Math.max(0, Math.round((Date.now() - +new Date(iso)) / 1000)); return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : fmtWhen(iso); };
+const OK_TONE = "oklch(0.78 0.14 150)", BAD_TONE = "oklch(0.78 0.16 40)";
+
+function Door() {
+  const { toast } = useShell();
+  const { data, loading, reload } = useLoad(() => http("GET", "/api/staff/door"));
+  const d = data as any;
+  const jobs = (d?.jobs ?? []) as any[], prints = (d?.fingerprints ?? []) as any[], fingers = (d?.fingers ?? ["Right index"]) as string[];
+  const dev = (d?.devices ?? [])[0];
+  const active = jobs.find((j) => j.status === "pending" || j.status === "working");
+  const [q, setQ] = useState(""), [hits, setHits] = useState<any[]>([]), [pick, setPick] = useState<any>(null), [label, setLabel] = useState("Right index");
+  const [busy, setBusy] = useState(false), [mine, setMine] = useState<string | null>(null);
+  const my = jobs.find((j) => j.id === mine);
+
+  // Refresh fast while something is happening at the door, slowly otherwise (keeps the online dot honest).
+  useEffect(() => { const t = setInterval(reload, active ? 1500 : 15000); return () => clearInterval(t); }, [!!active]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!q.trim()) { setHits([]); return; }
+    const t = setTimeout(async () => { const r = await http("GET", "/api/staff/members/search?q=" + encodeURIComponent(q)); setHits((r as any).members ?? []); }, 250);
+    return () => clearTimeout(t);
+  }, [q]);
+
+  const start = async () => {
+    setBusy(true);
+    const r = await http("POST", "/api/staff/door", { memberId: pick.id, label });
+    setBusy(false);
+    if (!r.ok) return toast(r.error!);
+    setMine((r as any).job.id); setPick(null); setQ(""); reload();
+  };
+  const cancel = async (j: any) => { const r = await http("DELETE", "/api/staff/door?job=" + j.id); if (!r.ok) return toast(r.error!); toast("Enrollment cancelled"); reload(); };
+  const remove = async (p: any) => {
+    if (!confirm(`Remove ${p.name}'s ${p.label ? p.label.toLowerCase() : "fingerprint"} from the door?`)) return;
+    const r = await http("DELETE", "/api/staff/door?fingerprint=" + p.id); if (!r.ok) return toast(r.error!); toast("Removing from the sensor"); reload();
+  };
+  const enrolledFor = (id: string) => prints.filter((p) => p.memberId === id);
+
+  return (
+    <>
+      <Head title="Door" />
+      {loading && !d ? <Loading /> : <>
+        <div className="st-card" style={{ padding: 16, marginBottom: 18, display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <span style={{ width: 10, height: 10, borderRadius: 5, background: dev?.online ? OK_TONE : BAD_TONE, flex: "none" }} />
+          {dev ? <div style={{ flex: 1, minWidth: 0 }}>
+            <div className="st-t">Fingerprint sensor · {dev.online ? "online" : "offline"}</div>
+            <div className="st-s">{dev.id.toUpperCase()} · LAST SEEN {ago(dev.lastSeen).toUpperCase()}{dev.capacity ? ` · ${prints.length} OF ${dev.capacity - 1} SLOTS USED` : ""}{dev.fw ? ` · FW ${dev.fw}` : ""}</div>
+          </div> : <div style={{ flex: 1 }}><div className="st-t">The door device hasn't connected yet</div><div className="st-s">FLASH THE ESP32, PUT IN THE WI-FI AND DEVICE KEY, AND POWER IT ON.</div></div>}
+        </div>
+
+        <div className="st-sec">ENROLL A FINGERPRINT</div>
+        <div className="st-card" style={{ padding: 16, marginBottom: 18 }}>
+          {active ? (
+            <div role="status" aria-live="polite">
+              <div className="st-lb">{active.name.toUpperCase()}{active.label ? ` · ${active.label.toUpperCase()}` : ""}</div>
+              <div className="anton" style={{ fontSize: 28, lineHeight: 1.15, color: "var(--fg)", margin: "6px 0 12px" }}>
+                {active.status === "pending" ? (dev?.online ? "Waiting for the sensor…" : "The sensor is offline. This starts as soon as it connects.") : STEP_TEXT[active.step] ?? "Starting…"}
+              </div>
+              <div className="st-s" style={{ marginBottom: 12 }}>THE SENSOR BEEPS AT EACH STEP. SCAN THE SAME FINGER TWICE.</div>
+              <button className="st-btn d" onClick={() => cancel(active)}>Cancel enrollment</button>
+            </div>
+          ) : <>
+            {my && my.status === "done" && <p className="st-s" style={{ color: OK_TONE, marginTop: 0 }}>✓ SAVED: {my.name.toUpperCase()}{my.label ? ` · ${my.label.toUpperCase()}` : ""} · SLOT {my.slot}</p>}
+            {my && my.status === "failed" && <p className="st-err" role="alert" style={{ marginTop: 0 }}>{my.name}: {my.error}</p>}
+            {!pick ? <>
+              <input className="st-in" placeholder="Search member name, phone or member ID" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search members to enroll" />
+              {hits.map((m) => (
+                <button className="st-row" key={m.id} onClick={() => setPick(m)} style={{ padding: "10px 0" }}>
+                  <span className="st-av">{initials(m.name)}</span>
+                  <div style={{ flex: 1, minWidth: 0 }}><div className="st-t">{m.name}</div><div className="st-s">{m.memberCode} · +91 {m.phone}</div></div>
+                  <span className="st-pill">{enrolledFor(m.id).length ? `${enrolledFor(m.id).length} ENROLLED` : "NO FINGERPRINT"}</span>
+                </button>
+              ))}
+              {q.trim() && !hits.length && <div className="st-s" style={{ marginTop: 10 }}>No members match. They need to be signed up on the site first.</div>}
+            </> : <>
+              <div className="st-row" style={{ padding: "0 0 12px" }}>
+                <span className="st-av">{initials(pick.name)}</span>
+                <div style={{ flex: 1, minWidth: 0 }}><div className="st-t">{pick.name}</div><div className="st-s">{pick.memberCode}{enrolledFor(pick.id).length ? ` · ALREADY HAS ${enrolledFor(pick.id).map((p) => p.label ?? "a finger").join(", ").toUpperCase()}` : ""}</div></div>
+                <button className="st-btn sm" onClick={() => setPick(null)}>Change</button>
+              </div>
+              <Field label="WHICH FINGER"><Chips value={label} options={fingers.map((f) => [f, f] as [string, string])} onChange={setLabel} /></Field>
+              <button className="st-btn p" disabled={busy} onClick={start} style={{ marginTop: 6 }}>{busy ? "Starting" : "Start enrollment"}</button>
+              <div className="st-s" style={{ marginTop: 10 }}>THEN ASK {pick.name.split(" ")[0].toUpperCase()} TO SCAN AT THE DOOR SENSOR.</div>
+            </>}
+          </>}
+        </div>
+
+        <div className="st-sec">{prints.length} ENROLLED FINGERPRINT{prints.length === 1 ? "" : "S"}</div>
+        <div className="st-card" style={{ marginBottom: 18 }}>
+          {!prints.length ? <div className="st-empty">No fingerprints yet. Enroll the first member above.</div> : prints.map((p) => (
+            <div className="st-row" key={p.id}>
+              <span className="st-av">{initials(p.name)}</span>
+              <div style={{ flex: 1, minWidth: 0 }}><div className="st-t">{p.name}</div><div className="st-s">{p.memberCode} · {(p.label ?? "Finger").toUpperCase()} · SLOT {p.slot} · ADDED {fmtDay(p.createdAt.slice(0, 10)).toUpperCase()}</div></div>
+              {p.removing ? <span className="st-pill">REMOVING…</span> : <button className="st-btn sm d" onClick={() => remove(p)}>Remove</button>}
+            </div>
+          ))}
+        </div>
+
+        <div className="st-sec">RECENT DOOR ACTIVITY</div>
+        <div className="st-card">
+          {!jobs.length ? <div className="st-empty">Nothing yet.</div> : jobs.slice(0, 12).map((j) => (
+            <div className="st-row" key={j.id}>
+              <div style={{ flex: 1, minWidth: 0 }}><div className="st-t">{j.kind === "enroll" ? "Enroll" : "Remove"} · {j.name || "Slot " + j.slot}</div><div className="st-s">{j.label && j.kind === "enroll" ? j.label.toUpperCase() + " · " : ""}SLOT {j.slot} · {fmtWhen(j.createdAt).toUpperCase()}{j.error ? " · " + j.error.toUpperCase() : ""}</div></div>
+              <span className="st-pill" style={{ color: j.status === "done" ? OK_TONE : j.status === "failed" ? BAD_TONE : "var(--mid)" }}>{j.status.toUpperCase()}</span>
+            </div>
+          ))}
+        </div>
+      </>}
+    </>
   );
 }
 
